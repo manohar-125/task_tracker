@@ -1,3 +1,5 @@
+import dns from 'node:dns';
+import net from 'node:net';
 import pg from 'pg';
 
 const { Pool } = pg;
@@ -6,11 +8,91 @@ if (!process.env.DATABASE_URL) {
   console.warn('Warning: DATABASE_URL is not set. Database queries will fail until configured.');
 }
 
+const publicResolver = new dns.Resolver();
+publicResolver.setServers(['1.1.1.1', '8.8.8.8', '9.9.9.9']);
+
+const DNS_CACHE_TTL_MS = 5 * 60 * 1000;
+const dnsCache = new Map();
+
+function resolvePublicIpv4(hostname) {
+  const cached = dnsCache.get(hostname);
+  if (cached && Date.now() < cached.expiresAt) {
+    return Promise.resolve(cached.addresses);
+  }
+
+  return new Promise((resolve, reject) => {
+    publicResolver.resolve4(hostname, (err, addresses) => {
+      if (!err && addresses && addresses.length > 0) {
+        dnsCache.set(hostname, {
+          addresses,
+          expiresAt: Date.now() + DNS_CACHE_TTL_MS,
+        });
+        return resolve(addresses);
+      }
+
+      // Retry once if UDP packet dropped
+      publicResolver.resolve4(hostname, (retryErr, retryAddresses) => {
+        if (!retryErr && retryAddresses && retryAddresses.length > 0) {
+          dnsCache.set(hostname, {
+            addresses: retryAddresses,
+            expiresAt: Date.now() + DNS_CACHE_TTL_MS,
+          });
+          return resolve(retryAddresses);
+        }
+        return reject(retryErr || err || new Error(`Could not resolve ${hostname}`));
+      });
+    });
+  });
+}
+
+/**
+ * Fall back to public DNS (1.1.1.1 / 8.8.8.8 / 9.9.9.9) when local DNS fails.
+ */
+function lookupWithFallback(hostname, options, callback) {
+  let opts = options;
+  let cb = callback;
+  if (typeof opts === 'function') {
+    cb = opts;
+    opts = {};
+  }
+
+  dns.lookup(hostname, opts, (err, address, family) => {
+    if (!err || (err.code !== 'ENOTFOUND' && err.code !== 'EAI_AGAIN')) {
+      return cb(err, address, family);
+    }
+
+    resolvePublicIpv4(hostname)
+      .then((addresses) => {
+        if (opts?.all) {
+          return cb(
+            null,
+            addresses.map((addr) => ({ address: addr, family: 4 }))
+          );
+        }
+        return cb(null, addresses[0], 4);
+      })
+      .catch(() => cb(err));
+  });
+}
+
+function createSocketStream() {
+  const socket = new net.Socket();
+  const originalConnect = socket.connect.bind(socket);
+  socket.connect = (port, host) => {
+    if (typeof port === 'object' && port !== null) {
+      return originalConnect({ lookup: lookupWithFallback, ...port });
+    }
+    return originalConnect({ port, host, lookup: lookupWithFallback });
+  };
+  return socket;
+}
+
 export const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: process.env.DATABASE_URL?.includes('localhost')
     ? false
     : { rejectUnauthorized: false },
+  stream: createSocketStream,
 });
 
 /**

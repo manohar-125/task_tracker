@@ -4,6 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { Storage } from '@google-cloud/storage';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const GCS_URL_PREFIX = 'https://storage.googleapis.com/';
+const SIGNED_URL_TTL_MS = 60 * 60 * 1000; // 1 hour
+
 let storageClient = null;
 
 /**
@@ -38,7 +41,7 @@ function getStorageClient() {
 }
 
 /**
- * Upload an image buffer to Google Cloud Storage and return its public URL.
+ * Upload an image buffer to Google Cloud Storage and return its canonical object URL.
  * @param {object} params
  * @param {number} params.taskId
  * @param {{ originalname: string, mimetype: string, buffer: Buffer }} params.file
@@ -70,5 +73,46 @@ export async function uploadTaskPhoto({ taskId, file }) {
     await gcsFile.makePublic();
   }
 
-  return `https://storage.googleapis.com/${bucketName}/${objectName}`;
+  return `${GCS_URL_PREFIX}${bucketName}/${objectName}`;
+}
+
+/**
+ * Generate a temporary V4 signed read URL so private GCS bucket images render in browsers.
+ * Falls back to the stored URL if public mode is explicitly enabled or signing is unavailable.
+ * @param {string} imageUrl
+ * @returns {Promise<string>}
+ */
+export async function getReadablePhotoUrl(imageUrl) {
+  if (!imageUrl || process.env.GCS_PUBLIC_BUCKET === 'true') {
+    return imageUrl;
+  }
+
+  if (!imageUrl.startsWith(GCS_URL_PREFIX)) {
+    return imageUrl;
+  }
+
+  const remainder = imageUrl.slice(GCS_URL_PREFIX.length);
+  const slashIndex = remainder.indexOf('/');
+  if (slashIndex <= 0) {
+    return imageUrl;
+  }
+
+  const bucketName = remainder.slice(0, slashIndex);
+  const objectName = decodeURIComponent(remainder.slice(slashIndex + 1));
+
+  try {
+    const storage = getStorageClient();
+    const [signedUrl] = await storage
+      .bucket(bucketName)
+      .file(objectName)
+      .getSignedUrl({
+        version: 'v4',
+        action: 'read',
+        expires: Date.now() + SIGNED_URL_TTL_MS,
+      });
+    return signedUrl;
+  } catch (err) {
+    console.warn('Could not sign GCS URL, returning stored URL:', err.message);
+    return imageUrl;
+  }
 }

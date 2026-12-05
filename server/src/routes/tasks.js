@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import multer from 'multer';
 import { query } from '../db.js';
-import { uploadTaskPhoto } from '../gcs.js';
+import { getReadablePhotoUrl, uploadTaskPhoto } from '../gcs.js';
 import { requireAuth } from '../middleware/auth.js';
 
 const router = Router();
@@ -60,16 +60,20 @@ router.get('/', async (_req, res, next) => {
       ),
     ]);
 
-    const photosByTask = new Map();
-    for (const photo of photosResult.rows) {
-      const list = photosByTask.get(photo.task_id) || [];
-      list.push({
+    const signedPhotos = await Promise.all(
+      photosResult.rows.map(async (photo) => ({
         id: photo.id,
         task_id: photo.task_id,
-        image_url: photo.image_url,
+        image_url: await getReadablePhotoUrl(photo.image_url),
         uploaded_by: photo.uploaded_by,
         uploaded_at: photo.uploaded_at,
-      });
+      }))
+    );
+
+    const photosByTask = new Map();
+    for (const photo of signedPhotos) {
+      const list = photosByTask.get(photo.task_id) || [];
+      list.push(photo);
       photosByTask.set(photo.task_id, list);
     }
 
@@ -149,9 +153,12 @@ router.post('/:id/photos', handleSinglePhotoUpload, async (req, res, next) => {
       [taskId, req.user.id, imageUrl]
     );
 
+    const readableUrl = await getReadablePhotoUrl(rows[0].image_url);
+
     return res.status(201).json({
       photo: {
         ...rows[0],
+        image_url: readableUrl,
         uploaded_by: req.user.name,
       },
     });
