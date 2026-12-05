@@ -16,6 +16,9 @@ CREATE TABLE IF NOT EXISTS tasks (
   description TEXT NOT NULL,
   status VARCHAR(20) NOT NULL DEFAULT 'Pending'
     CHECK (status IN ('Pending', 'In Progress', 'Completed')),
+  last_updated_by INT REFERENCES users(id),
+  last_action VARCHAR(100),
+  last_comment TEXT,
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
@@ -24,8 +27,32 @@ CREATE TABLE IF NOT EXISTS task_photos (
   task_id INT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
   uploaded_by INT NOT NULL REFERENCES users(id),
   image_url TEXT NOT NULL,
-  uploaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  comment TEXT,
+  uploaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  deleted_by INT REFERENCES users(id),
+  deleted_at TIMESTAMPTZ
 );
+
+CREATE TABLE IF NOT EXISTS task_updates (
+  id SERIAL PRIMARY KEY,
+  task_id INT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  user_id INT NOT NULL REFERENCES users(id),
+  action_type VARCHAR(30) NOT NULL
+    CHECK (action_type IN ('status_change', 'photo_upload', 'photo_delete')),
+  status VARCHAR(20),
+  comment TEXT,
+  photo_id INT REFERENCES task_photos(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Ensure existing databases receive audit & comment columns
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS last_updated_by INT REFERENCES users(id);
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS last_action VARCHAR(100);
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS last_comment TEXT;
+
+ALTER TABLE task_photos ADD COLUMN IF NOT EXISTS comment TEXT;
+ALTER TABLE task_photos ADD COLUMN IF NOT EXISTS deleted_by INT REFERENCES users(id);
+ALTER TABLE task_photos ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
 
 -- Seed all 57 checklist items (only if tasks table is empty)
 INSERT INTO tasks (discipline, location, description)

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { login, register } from '../api.js';
+import ServerWakeBanner from './ServerWakeBanner.jsx';
 
 export default function Login({ onLoginSuccess }) {
   const [mode, setMode] = useState('login'); // 'login' | 'register'
@@ -85,6 +86,8 @@ export default function Login({ onLoginSuccess }) {
         <p className="login-subtitle">
           {isRegister ? 'Create a new team account' : 'Sign in with your team account'}
         </p>
+
+        <ServerWakeBanner />
 
         {error && (
           <div className="error-banner" role="alert">

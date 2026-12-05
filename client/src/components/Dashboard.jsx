@@ -1,6 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { fetchTasks, updateTaskStatus, uploadTaskPhoto } from '../api.js';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  deleteTaskPhoto,
+  fetchTasks,
+  updateTaskStatus,
+  uploadTaskPhoto,
+} from '../api.js';
+import { formatTimestamp } from '../utils/format.js';
 import PhotoModal from './PhotoModal.jsx';
+import ServerWakeBanner from './ServerWakeBanner.jsx';
+import TaskActionModal from './TaskActionModal.jsx';
 
 const STATUS_OPTIONS = ['Pending', 'In Progress', 'Completed'];
 
@@ -10,42 +18,40 @@ export default function Dashboard({ session, onLogout }) {
   const [error, setError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedDiscipline, setSelectedDiscipline] = useState('ALL');
-  const [uploadingByTaskId, setUploadingByTaskId] = useState({});
   const [activePhotoTaskId, setActivePhotoTaskId] = useState(null);
+
+  const [pendingStatusChange, setPendingStatusChange] = useState(null);
+  const [statusComment, setStatusComment] = useState('');
+  const [isSavingStatus, setIsSavingStatus] = useState(false);
+  const [statusModalError, setStatusModalError] = useState('');
+
+  const [pendingPhotoUpload, setPendingPhotoUpload] = useState(null);
+  const [uploadComment, setUploadComment] = useState('');
+  const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
+  const [uploadModalError, setUploadModalError] = useState('');
 
   const fileInputRefs = useRef({});
 
-  useEffect(() => {
-    let ignore = false;
-
-    async function loadTasks() {
-      setIsLoading(true);
-      setError('');
-      try {
-        const data = await fetchTasks(session.token);
-        if (!ignore) {
-          setTasks(Array.isArray(data.tasks) ? data.tasks : []);
-        }
-      } catch (err) {
-        if (err.status === 401) {
-          onLogout();
-          return;
-        }
-        if (!ignore) {
-          setError(err.message || 'Failed to load tasks.');
-        }
-      } finally {
-        if (!ignore) {
-          setIsLoading(false);
-        }
+  const loadTasks = useCallback(async () => {
+    setIsLoading(true);
+    setError('');
+    try {
+      const data = await fetchTasks(session.token);
+      setTasks(Array.isArray(data.tasks) ? data.tasks : []);
+    } catch (err) {
+      if (err.status === 401) {
+        onLogout();
+        return;
       }
+      setError(err.message || 'Failed to load tasks.');
+    } finally {
+      setIsLoading(false);
     }
-
-    loadTasks();
-    return () => {
-      ignore = true;
-    };
   }, [session.token, onLogout]);
+
+  useEffect(() => {
+    loadTasks();
+  }, [loadTasks]);
 
   const disciplines = useMemo(() => {
     const unique = [];
@@ -60,11 +66,24 @@ export default function Dashboard({ session, onLogout }) {
   }, [tasks]);
 
   const kpis = useMemo(() => {
-    const total = tasks.length;
-    const completed = tasks.filter((t) => t.status === 'Completed').length;
-    const pendingOrInProgress = total - completed;
-    const percentage = total > 0 ? Math.round((completed / total) * 100) : 0;
-    return { total, completed, pendingOrInProgress, percentage };
+    let completed = 0;
+    let pending = 0;
+    let inProgress = 0;
+    for (const task of tasks) {
+      if (task.status === 'Completed') {
+        completed += 1;
+      } else if (task.status === 'In Progress') {
+        inProgress += 1;
+      } else {
+        pending += 1;
+      }
+    }
+    return {
+      all: tasks.length,
+      completed,
+      pending,
+      inProgress,
+    };
   }, [tasks]);
 
   const filteredTasks = useMemo(() => {
@@ -85,39 +104,56 @@ export default function Dashboard({ session, onLogout }) {
     [tasks, activePhotoTaskId]
   );
 
-  async function handleStatusChange(taskId, nextStatus) {
-    setError('');
-    const previousTask = tasks.find((t) => t.id === taskId);
-    if (!previousTask || previousTask.status === nextStatus) {
+  function mergeTaskMetadata(taskId, updatedTask) {
+    if (!updatedTask) {
       return;
     }
-
-    const previousStatus = previousTask.status;
-
     setTasks((prev) =>
-      prev.map((task) => (task.id === taskId ? { ...task, status: nextStatus } : task))
+      prev.map((task) =>
+        task.id === taskId
+          ? {
+              ...task,
+              status: updatedTask.status ?? task.status,
+              last_updated_by: updatedTask.last_updated_by,
+              last_action: updatedTask.last_action,
+              last_comment: updatedTask.last_comment,
+              updated_at: updatedTask.updated_at,
+            }
+          : task
+      )
     );
+  }
 
+  function handleStatusSelect(task, nextStatus) {
+    if (!task || task.status === nextStatus) {
+      return;
+    }
+    setStatusModalError('');
+    setStatusComment('');
+    setPendingStatusChange({ task, nextStatus });
+  }
+
+  async function handleConfirmStatusChange() {
+    if (!pendingStatusChange) {
+      return;
+    }
+    const { task, nextStatus } = pendingStatusChange;
+
+    setStatusModalError('');
+    setIsSavingStatus(true);
     try {
-      const data = await updateTaskStatus(session.token, taskId, nextStatus);
-      if (data.task) {
-        setTasks((prev) =>
-          prev.map((task) =>
-            task.id === taskId
-              ? { ...task, status: data.task.status, updated_at: data.task.updated_at }
-              : task
-          )
-        );
-      }
+      const data = await updateTaskStatus(session.token, task.id, nextStatus, statusComment);
+      mergeTaskMetadata(task.id, data.task);
+      setPendingStatusChange(null);
+      setStatusComment('');
     } catch (err) {
       if (err.status === 401) {
         onLogout();
         return;
       }
-      setTasks((prev) =>
-        prev.map((task) => (task.id === taskId ? { ...task, status: previousStatus } : task))
-      );
-      setError(err.message || 'Failed to update task status.');
+      setStatusModalError(err.message || 'Failed to update task status.');
+    } finally {
+      setIsSavingStatus(false);
     }
   }
 
@@ -128,39 +164,83 @@ export default function Dashboard({ session, onLogout }) {
     }
   }
 
-  async function handleFileSelected(taskId, event) {
+  function handleFileSelected(task, event) {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) {
       return;
     }
 
-    setError('');
-    setUploadingByTaskId((prev) => ({ ...prev, [taskId]: true }));
+    setUploadModalError('');
+    setUploadComment('');
+    setPendingPhotoUpload({
+      task,
+      file,
+    });
+  }
 
+  async function handleConfirmPhotoUpload() {
+    if (!pendingPhotoUpload) {
+      return;
+    }
+    const { task, file } = pendingPhotoUpload;
+
+    setUploadModalError('');
+    setIsUploadingPhoto(true);
     try {
-      const data = await uploadTaskPhoto(session.token, taskId, file);
-      if (data.photo) {
-        setTasks((prev) =>
-          prev.map((task) =>
-            task.id === taskId
-              ? { ...task, photos: [data.photo, ...(task.photos || [])] }
-              : task
-          )
-        );
-      }
+      const data = await uploadTaskPhoto(session.token, task.id, file, uploadComment);
+      setTasks((prev) =>
+        prev.map((item) =>
+          item.id === task.id
+            ? {
+                ...item,
+                status: data.task?.status ?? item.status,
+                last_updated_by: data.task?.last_updated_by ?? item.last_updated_by,
+                last_action: data.task?.last_action ?? item.last_action,
+                last_comment: data.task?.last_comment ?? item.last_comment,
+                updated_at: data.task?.updated_at ?? item.updated_at,
+                photos: data.photo ? [data.photo, ...(item.photos || [])] : item.photos,
+              }
+            : item
+        )
+      );
+      setPendingPhotoUpload(null);
+      setUploadComment('');
     } catch (err) {
       if (err.status === 401) {
         onLogout();
         return;
       }
-      setError(err.message || 'Failed to upload photo.');
+      setUploadModalError(err.message || 'Failed to upload photo.');
     } finally {
-      setUploadingByTaskId((prev) => {
-        const next = { ...prev };
-        delete next[taskId];
-        return next;
-      });
+      setIsUploadingPhoto(false);
+    }
+  }
+
+  async function handleDeletePhoto(taskId, photoId) {
+    try {
+      const data = await deleteTaskPhoto(session.token, taskId, photoId);
+      setTasks((prev) =>
+        prev.map((item) =>
+          item.id === taskId
+            ? {
+                ...item,
+                status: data.task?.status ?? item.status,
+                last_updated_by: data.task?.last_updated_by ?? item.last_updated_by,
+                last_action: data.task?.last_action ?? item.last_action,
+                last_comment: data.task?.last_comment ?? null,
+                updated_at: data.task?.updated_at ?? item.updated_at,
+                photos: (item.photos || []).filter((photo) => photo.id !== photoId),
+              }
+            : item
+        )
+      );
+    } catch (err) {
+      if (err.status === 401) {
+        onLogout();
+        return;
+      }
+      throw err;
     }
   }
 
@@ -179,19 +259,21 @@ export default function Dashboard({ session, onLogout }) {
       </header>
 
       <section className="kpi-strip" aria-label="Progress Summary">
-        <div className="kpi-card">
-          <div className="kpi-label">TOTAL TASKS</div>
-          <div className="kpi-value tabular-nums">{kpis.total}</div>
+        <div className="kpi-pill kpi-all">
+          <span className="kpi-label">All</span>
+          <span className="kpi-value tabular-nums">{kpis.all}</span>
         </div>
-        <div className="kpi-card">
-          <div className="kpi-label">COMPLETED</div>
-          <div className="kpi-value tabular-nums">
-            {kpis.completed} ({kpis.percentage}%)
-          </div>
+        <div className="kpi-pill kpi-completed">
+          <span className="kpi-label">Completed</span>
+          <span className="kpi-value tabular-nums">{kpis.completed}</span>
         </div>
-        <div className="kpi-card">
-          <div className="kpi-label">PENDING / IN PROGRESS</div>
-          <div className="kpi-value tabular-nums">{kpis.pendingOrInProgress}</div>
+        <div className="kpi-pill kpi-pending">
+          <span className="kpi-label">Pending</span>
+          <span className="kpi-value tabular-nums">{kpis.pending}</span>
+        </div>
+        <div className="kpi-pill kpi-in-progress">
+          <span className="kpi-label">In Progress</span>
+          <span className="kpi-value tabular-nums">{kpis.inProgress}</span>
         </div>
       </section>
 
@@ -223,6 +305,8 @@ export default function Dashboard({ session, onLogout }) {
         </div>
       </section>
 
+      <ServerWakeBanner onRecovered={tasks.length === 0 ? loadTasks : undefined} />
+
       {error && (
         <div className="error-banner" role="alert">
           {error}
@@ -237,25 +321,27 @@ export default function Dashboard({ session, onLogout }) {
               <th className="col-task">Task Name</th>
               <th className="col-status">Status</th>
               <th className="col-photos">Photos</th>
+              <th className="col-activity">Last Activity</th>
             </tr>
           </thead>
           <tbody>
             {isLoading ? (
               <tr>
-                <td colSpan={4} className="empty-cell">
+                <td colSpan={5} className="empty-cell">
                   Loading tasks...
                 </td>
               </tr>
             ) : filteredTasks.length === 0 ? (
               <tr>
-                <td colSpan={4} className="empty-cell">
+                <td colSpan={5} className="empty-cell">
                   No tasks match the current filter.
                 </td>
               </tr>
             ) : (
               filteredTasks.map((task) => {
-                const isUploading = Boolean(uploadingByTaskId[task.id]);
                 const photoCount = task.photos?.length || 0;
+                const isUploadingThisTask =
+                  isUploadingPhoto && pendingPhotoUpload?.task.id === task.id;
 
                 return (
                   <tr key={task.id}>
@@ -269,7 +355,7 @@ export default function Dashboard({ session, onLogout }) {
                         className="select-input status-select"
                         aria-label={`Status for ${task.description}`}
                         value={task.status}
-                        onChange={(e) => handleStatusChange(task.id, e.target.value)}
+                        onChange={(e) => handleStatusSelect(task, e.target.value)}
                       >
                         {STATUS_OPTIONS.map((statusOption) => (
                           <option key={statusOption} value={statusOption}>
@@ -287,15 +373,15 @@ export default function Dashboard({ session, onLogout }) {
                           type="file"
                           accept="image/*"
                           className="hidden-file-input"
-                          onChange={(e) => handleFileSelected(task.id, e)}
+                          onChange={(e) => handleFileSelected(task, e)}
                         />
                         <button
                           type="button"
                           className="btn btn-primary"
-                          disabled={isUploading}
+                          disabled={isUploadingThisTask}
                           onClick={() => triggerFilePicker(task.id)}
                         >
-                          {isUploading ? 'Uploading...' : '+ Upload'}
+                          {isUploadingThisTask ? 'Uploading...' : '+ Upload'}
                         </button>
                         {photoCount > 0 && (
                           <button
@@ -308,6 +394,28 @@ export default function Dashboard({ session, onLogout }) {
                         )}
                       </div>
                     </td>
+                    <td>
+                      {task.last_updated_by ? (
+                        <div className="task-activity-cell">
+                          <div className="task-audit-line">
+                            <span className="task-audit-user">{task.last_updated_by}</span>
+                            {task.last_action && (
+                              <span className="task-audit-action"> • {task.last_action}</span>
+                            )}
+                          </div>
+                          {task.updated_at && (
+                            <div className="task-audit-time tabular-nums">
+                              {formatTimestamp(task.updated_at)}
+                            </div>
+                          )}
+                          {task.last_comment && (
+                            <div className="task-comment-line">Note: {task.last_comment}</div>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="task-audit-empty">—</span>
+                      )}
+                    </td>
                   </tr>
                 );
               })
@@ -319,7 +427,47 @@ export default function Dashboard({ session, onLogout }) {
       {activePhotoTask && (
         <PhotoModal
           task={activePhotoTask}
+          onDeletePhoto={handleDeletePhoto}
           onClose={() => setActivePhotoTaskId(null)}
+        />
+      )}
+
+      {pendingStatusChange && (
+        <TaskActionModal
+          title="Update Task Status"
+          subtitle={`${pendingStatusChange.task.description} (${pendingStatusChange.task.status} → ${pendingStatusChange.nextStatus})`}
+          comment={statusComment}
+          onCommentChange={setStatusComment}
+          submitLabel="Save Status"
+          submittingLabel="Saving..."
+          isSubmitting={isSavingStatus}
+          error={statusModalError}
+          onConfirm={handleConfirmStatusChange}
+          onCancel={() => {
+            setPendingStatusChange(null);
+            setStatusComment('');
+            setStatusModalError('');
+          }}
+        />
+      )}
+
+      {pendingPhotoUpload && (
+        <TaskActionModal
+          title="Upload Task Photo"
+          subtitle={pendingPhotoUpload.task.description}
+          previewFile={pendingPhotoUpload.file}
+          comment={uploadComment}
+          onCommentChange={setUploadComment}
+          submitLabel="Upload Photo"
+          submittingLabel="Uploading..."
+          isSubmitting={isUploadingPhoto}
+          error={uploadModalError}
+          onConfirm={handleConfirmPhotoUpload}
+          onCancel={() => {
+            setPendingPhotoUpload(null);
+            setUploadComment('');
+            setUploadModalError('');
+          }}
         />
       )}
     </div>

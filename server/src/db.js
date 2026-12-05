@@ -95,6 +95,43 @@ export const pool = new Pool({
   stream: createSocketStream,
 });
 
+const SCHEMA_MIGRATION_SQL = `
+  ALTER TABLE tasks ADD COLUMN IF NOT EXISTS last_updated_by INT REFERENCES users(id);
+  ALTER TABLE tasks ADD COLUMN IF NOT EXISTS last_action VARCHAR(100);
+  ALTER TABLE tasks ADD COLUMN IF NOT EXISTS last_comment TEXT;
+
+  ALTER TABLE task_photos ADD COLUMN IF NOT EXISTS comment TEXT;
+  ALTER TABLE task_photos ADD COLUMN IF NOT EXISTS deleted_by INT REFERENCES users(id);
+  ALTER TABLE task_photos ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+
+  CREATE TABLE IF NOT EXISTS task_updates (
+    id SERIAL PRIMARY KEY,
+    task_id INT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    user_id INT NOT NULL REFERENCES users(id),
+    action_type VARCHAR(30) NOT NULL
+      CHECK (action_type IN ('status_change', 'photo_upload', 'photo_delete')),
+    status VARCHAR(20),
+    comment TEXT,
+    photo_id INT REFERENCES task_photos(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+`;
+
+let schemaReadyPromise = null;
+
+/**
+ * Idempotently ensure audit, comment, and soft-delete schema additions exist.
+ */
+export function ensureSchema() {
+  if (!schemaReadyPromise) {
+    schemaReadyPromise = pool.query(SCHEMA_MIGRATION_SQL).catch((err) => {
+      schemaReadyPromise = null;
+      throw err;
+    });
+  }
+  return schemaReadyPromise;
+}
+
 /**
  * Execute a parameterized SQL query against the PostgreSQL pool.
  * @param {string} text
