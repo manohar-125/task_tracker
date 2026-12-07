@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { CloseIcon } from './Icons.jsx';
 
 export default function TaskActionModal({
   title,
@@ -66,11 +67,13 @@ export default function TaskActionModal({
           </h2>
           <button
             type="button"
-            className="btn"
+            className="btn btn-icon"
             disabled={isSubmitting}
             onClick={onCancel}
+            title="Close"
+            aria-label="Close"
           >
-            Cancel
+            <CloseIcon size={16} />
           </button>
         </div>
 

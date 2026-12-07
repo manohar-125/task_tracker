@@ -111,8 +111,10 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function isOffline() {
-  return typeof navigator !== 'undefined' && navigator.onLine === false;
+function throwIfOffline() {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error('You appear to be offline. Check your internet connection.');
+  }
 }
 
 async function fetchWithAttemptTimeout(url, options) {
@@ -126,11 +128,7 @@ async function fetchWithAttemptTimeout(url, options) {
 }
 
 async function fetchWithColdStartRetry(url, options) {
-  if (isOffline()) {
-    const offlineError = new Error('You appear to be offline. Check your internet connection.');
-    offlineError.isNetworkError = true;
-    throw offlineError;
-  }
+  throwIfOffline();
 
   const deadline = Date.now() + COLD_START_RETRY_WINDOW_MS;
   let lastError = null;
@@ -144,11 +142,7 @@ async function fetchWithColdStartRetry(url, options) {
       lastError = new Error(`Backend is still starting (${response.status}).`);
       lastError.status = response.status;
     } catch (err) {
-      if (isOffline()) {
-        const offlineError = new Error('You appear to be offline. Check your internet connection.');
-        offlineError.isNetworkError = true;
-        throw offlineError;
-      }
+      throwIfOffline();
       lastError = err;
     }
 
@@ -284,13 +278,6 @@ export function login(email, password) {
   return apiRequest('/api/auth/login', {
     method: 'POST',
     body: { email, password },
-  });
-}
-
-export function register(name, email, password, confirmPassword) {
-  return apiRequest('/api/auth/register', {
-    method: 'POST',
-    body: { name, email, password, confirmPassword },
   });
 }
 

@@ -6,11 +6,27 @@ import {
   uploadTaskPhoto,
 } from '../api.js';
 import { formatTimestamp } from '../utils/format.js';
+import {
+  CameraIcon,
+  CloseIcon,
+  EyeIcon,
+  FilterIcon,
+  LogOutIcon,
+  MapPinIcon,
+  SearchIcon,
+  UserIcon,
+} from './Icons.jsx';
 import PhotoModal from './PhotoModal.jsx';
 import ServerWakeBanner from './ServerWakeBanner.jsx';
 import TaskActionModal from './TaskActionModal.jsx';
 
 const STATUS_OPTIONS = ['Pending', 'In Progress', 'Completed'];
+
+const STATUS_BORDER_CLASS = {
+  Pending: 'mobile-card-pending',
+  'In Progress': 'mobile-card-in-progress',
+  Completed: 'mobile-card-completed',
+};
 
 export default function Dashboard({ session, onLogout }) {
   const [tasks, setTasks] = useState([]);
@@ -30,7 +46,8 @@ export default function Dashboard({ session, onLogout }) {
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
   const [uploadModalError, setUploadModalError] = useState('');
 
-  const fileInputRefs = useRef({});
+  const sharedFileInputRef = useRef(null);
+  const uploadTargetTaskRef = useRef(null);
 
   const loadTasks = useCallback(async () => {
     setIsLoading(true);
@@ -78,12 +95,7 @@ export default function Dashboard({ session, onLogout }) {
         pending += 1;
       }
     }
-    return {
-      all: tasks.length,
-      completed,
-      pending,
-      inProgress,
-    };
+    return { completed, pending, inProgress };
   }, [tasks]);
 
   const filteredTasks = useMemo(() => {
@@ -104,23 +116,25 @@ export default function Dashboard({ session, onLogout }) {
     [tasks, activePhotoTaskId]
   );
 
-  function mergeTaskMetadata(taskId, updatedTask) {
-    if (!updatedTask) {
-      return;
-    }
+  function mergeTaskUpdate(taskId, updatedTask, updatePhotos) {
     setTasks((prev) =>
-      prev.map((task) =>
-        task.id === taskId
-          ? {
-              ...task,
-              status: updatedTask.status ?? task.status,
-              last_updated_by: updatedTask.last_updated_by,
-              last_action: updatedTask.last_action,
-              last_comment: updatedTask.last_comment,
-              updated_at: updatedTask.updated_at,
-            }
-          : task
-      )
+      prev.map((task) => {
+        if (task.id !== taskId) {
+          return task;
+        }
+        return {
+          ...task,
+          status: updatedTask?.status ?? task.status,
+          last_updated_by: updatedTask?.last_updated_by ?? task.last_updated_by,
+          last_action: updatedTask?.last_action ?? task.last_action,
+          last_comment:
+            updatedTask && 'last_comment' in updatedTask
+              ? updatedTask.last_comment
+              : task.last_comment,
+          updated_at: updatedTask?.updated_at ?? task.updated_at,
+          photos: updatePhotos ? updatePhotos(task.photos || []) : task.photos,
+        };
+      })
     );
   }
 
@@ -143,7 +157,7 @@ export default function Dashboard({ session, onLogout }) {
     setIsSavingStatus(true);
     try {
       const data = await updateTaskStatus(session.token, task.id, nextStatus, statusComment);
-      mergeTaskMetadata(task.id, data.task);
+      mergeTaskUpdate(task.id, data.task);
       setPendingStatusChange(null);
       setStatusComment('');
     } catch (err) {
@@ -157,26 +171,25 @@ export default function Dashboard({ session, onLogout }) {
     }
   }
 
-  function triggerFilePicker(taskId) {
-    const input = fileInputRefs.current[taskId];
-    if (input) {
-      input.click();
+  function triggerFilePicker(task) {
+    uploadTargetTaskRef.current = task;
+    if (sharedFileInputRef.current) {
+      sharedFileInputRef.current.click();
     }
   }
 
-  function handleFileSelected(task, event) {
+  function handleSharedFileSelected(event) {
     const file = event.target.files?.[0];
     event.target.value = '';
-    if (!file) {
+    const task = uploadTargetTaskRef.current;
+    uploadTargetTaskRef.current = null;
+    if (!file || !task) {
       return;
     }
 
     setUploadModalError('');
     setUploadComment('');
-    setPendingPhotoUpload({
-      task,
-      file,
-    });
+    setPendingPhotoUpload({ task, file });
   }
 
   async function handleConfirmPhotoUpload() {
@@ -189,20 +202,10 @@ export default function Dashboard({ session, onLogout }) {
     setIsUploadingPhoto(true);
     try {
       const data = await uploadTaskPhoto(session.token, task.id, file, uploadComment);
-      setTasks((prev) =>
-        prev.map((item) =>
-          item.id === task.id
-            ? {
-                ...item,
-                status: data.task?.status ?? item.status,
-                last_updated_by: data.task?.last_updated_by ?? item.last_updated_by,
-                last_action: data.task?.last_action ?? item.last_action,
-                last_comment: data.task?.last_comment ?? item.last_comment,
-                updated_at: data.task?.updated_at ?? item.updated_at,
-                photos: data.photo ? [data.photo, ...(item.photos || [])] : item.photos,
-              }
-            : item
-        )
+      mergeTaskUpdate(
+        task.id,
+        data.task,
+        (photos) => (data.photo ? [data.photo, ...photos] : photos)
       );
       setPendingPhotoUpload(null);
       setUploadComment('');
@@ -220,20 +223,8 @@ export default function Dashboard({ session, onLogout }) {
   async function handleDeletePhoto(taskId, photoId) {
     try {
       const data = await deleteTaskPhoto(session.token, taskId, photoId);
-      setTasks((prev) =>
-        prev.map((item) =>
-          item.id === taskId
-            ? {
-                ...item,
-                status: data.task?.status ?? item.status,
-                last_updated_by: data.task?.last_updated_by ?? item.last_updated_by,
-                last_action: data.task?.last_action ?? item.last_action,
-                last_comment: data.task?.last_comment ?? null,
-                updated_at: data.task?.updated_at ?? item.updated_at,
-                photos: (item.photos || []).filter((photo) => photo.id !== photoId),
-              }
-            : item
-        )
+      mergeTaskUpdate(taskId, data.task, (photos) =>
+        photos.filter((photo) => photo.id !== photoId)
       );
     } catch (err) {
       if (err.status === 401) {
@@ -244,53 +235,155 @@ export default function Dashboard({ session, onLogout }) {
     }
   }
 
+  function renderStatusSelect(task) {
+    return (
+      <select
+        className="select-input status-select"
+        aria-label={`Status for ${task.description}`}
+        value={task.status}
+        onChange={(e) => handleStatusSelect(task, e.target.value)}
+      >
+        {STATUS_OPTIONS.map((statusOption) => (
+          <option key={statusOption} value={statusOption}>
+            {statusOption}
+          </option>
+        ))}
+      </select>
+    );
+  }
+
+  function renderPhotoButtons(task) {
+    const photoCount = task.photos?.length || 0;
+    const isUploadingThisTask =
+      isUploadingPhoto && pendingPhotoUpload?.task.id === task.id;
+
+    return (
+      <>
+        <button
+          type="button"
+          className={`btn btn-primary action-btn ${isUploadingThisTask ? '' : 'btn-icon'}`}
+          disabled={isUploadingThisTask}
+          onClick={() => triggerFilePicker(task)}
+          title="Upload photo"
+          aria-label={`Upload photo for ${task.description}`}
+        >
+          {isUploadingThisTask ? 'Uploading...' : <CameraIcon size={16} />}
+        </button>
+        <button
+          type="button"
+          className={`btn action-btn btn-icon-count tabular-nums ${photoCount === 0 ? 'btn-muted-count' : ''}`}
+          disabled={photoCount === 0}
+          onClick={() => setActivePhotoTaskId(task.id)}
+          title={photoCount === 0 ? 'No photos uploaded' : `View photos (${photoCount})`}
+          aria-label={
+            photoCount === 0
+              ? `No photos uploaded for ${task.description}`
+              : `View ${photoCount} ${photoCount === 1 ? 'photo' : 'photos'} for ${task.description}`
+          }
+        >
+          <EyeIcon size={16} />
+          <span>{photoCount}</span>
+        </button>
+      </>
+    );
+  }
+
+  function renderLastActivity(task) {
+    if (!task.last_updated_by) {
+      return <span className="task-audit-empty">—</span>;
+    }
+
+    return (
+      <div className="task-activity-cell">
+        <div className="task-audit-line">
+          <span className="task-audit-user">{task.last_updated_by}</span>
+          {task.last_action && (
+            <span className="task-audit-action"> • {task.last_action}</span>
+          )}
+        </div>
+        {task.updated_at && (
+          <div className="task-audit-time tabular-nums">
+            {formatTimestamp(task.updated_at)}
+          </div>
+        )}
+        {task.last_comment && (
+          <div className="task-comment-line">Note: {task.last_comment}</div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="app-container">
+      <input
+        ref={sharedFileInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden-file-input"
+        onChange={handleSharedFileSelected}
+      />
+
       <header className="top-header">
         <h1 className="app-title">Site Pending Works</h1>
         <div className="header-user">
-          <span className="user-label">
-            Logged in as: <span className="user-name">{session.user?.name}</span>
+          <span className="user-label" title={session.user?.name}>
+            <UserIcon size={15} className="inline-meta-icon" />
+            <span className="user-name">{session.user?.name}</span>
           </span>
-          <button type="button" className="btn" onClick={onLogout}>
-            Logout
+          <button
+            type="button"
+            className="btn btn-icon header-logout-btn"
+            onClick={onLogout}
+            title="Logout"
+            aria-label="Logout"
+          >
+            <LogOutIcon size={16} />
           </button>
         </div>
       </header>
 
       <section className="kpi-strip" aria-label="Progress Summary">
-        <div className="kpi-pill kpi-all">
-          <span className="kpi-label">All</span>
-          <span className="kpi-value tabular-nums">{kpis.all}</span>
-        </div>
         <div className="kpi-pill kpi-completed">
-          <span className="kpi-label">Completed</span>
           <span className="kpi-value tabular-nums">{kpis.completed}</span>
+          <span className="kpi-label">Completed</span>
         </div>
         <div className="kpi-pill kpi-pending">
-          <span className="kpi-label">Pending</span>
           <span className="kpi-value tabular-nums">{kpis.pending}</span>
+          <span className="kpi-label">Pending</span>
         </div>
         <div className="kpi-pill kpi-in-progress">
-          <span className="kpi-label">In Progress</span>
           <span className="kpi-value tabular-nums">{kpis.inProgress}</span>
+          <span className="kpi-label">In Progress</span>
         </div>
       </section>
 
       <section className="filter-row" aria-label="Filter Tasks">
         <div className="filter-search">
+          <SearchIcon size={16} className="input-icon-left" />
           <input
             type="text"
-            className="text-input"
+            className={`text-input input-with-left-icon ${searchQuery ? 'input-with-right-icon' : ''}`}
             placeholder="Search task name..."
             aria-label="Search task name"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
           />
+          {searchQuery && (
+            <button
+              type="button"
+              className="input-clear-btn"
+              onClick={() => setSearchQuery('')}
+              title="Clear search"
+              aria-label="Clear search"
+            >
+              <CloseIcon size={15} />
+            </button>
+          )}
         </div>
         <div className="filter-discipline">
+          <FilterIcon size={15} className="input-icon-left" />
           <select
-            className="select-input"
+            className="select-input input-with-left-icon"
             aria-label="Filter by discipline"
             value={selectedDiscipline}
             onChange={(e) => setSelectedDiscipline(e.target.value)}
@@ -313,7 +406,8 @@ export default function Dashboard({ session, onLogout }) {
         </div>
       )}
 
-      <div className="table-wrap">
+      {/* Desktop Table (> 768px) */}
+      <div className="table-wrap desktop-task-view">
         <table className="task-table">
           <thead>
             <tr>
@@ -338,90 +432,61 @@ export default function Dashboard({ session, onLogout }) {
                 </td>
               </tr>
             ) : (
-              filteredTasks.map((task) => {
-                const photoCount = task.photos?.length || 0;
-                const isUploadingThisTask =
-                  isUploadingPhoto && pendingPhotoUpload?.task.id === task.id;
-
-                return (
-                  <tr key={task.id}>
-                    <td>
-                      <div className="discipline-name">{task.discipline}</div>
-                      <div className="location-name">{task.location}</div>
-                    </td>
-                    <td>{task.description}</td>
-                    <td>
-                      <select
-                        className="select-input status-select"
-                        aria-label={`Status for ${task.description}`}
-                        value={task.status}
-                        onChange={(e) => handleStatusSelect(task, e.target.value)}
-                      >
-                        {STATUS_OPTIONS.map((statusOption) => (
-                          <option key={statusOption} value={statusOption}>
-                            {statusOption}
-                          </option>
-                        ))}
-                      </select>
-                    </td>
-                    <td>
-                      <div className="photo-actions">
-                        <input
-                          ref={(el) => {
-                            fileInputRefs.current[task.id] = el;
-                          }}
-                          type="file"
-                          accept="image/*"
-                          className="hidden-file-input"
-                          onChange={(e) => handleFileSelected(task, e)}
-                        />
-                        <button
-                          type="button"
-                          className="btn btn-primary"
-                          disabled={isUploadingThisTask}
-                          onClick={() => triggerFilePicker(task.id)}
-                        >
-                          {isUploadingThisTask ? 'Uploading...' : '+ Upload'}
-                        </button>
-                        {photoCount > 0 && (
-                          <button
-                            type="button"
-                            className="btn tabular-nums"
-                            onClick={() => setActivePhotoTaskId(task.id)}
-                          >
-                            View ({photoCount})
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                    <td>
-                      {task.last_updated_by ? (
-                        <div className="task-activity-cell">
-                          <div className="task-audit-line">
-                            <span className="task-audit-user">{task.last_updated_by}</span>
-                            {task.last_action && (
-                              <span className="task-audit-action"> • {task.last_action}</span>
-                            )}
-                          </div>
-                          {task.updated_at && (
-                            <div className="task-audit-time tabular-nums">
-                              {formatTimestamp(task.updated_at)}
-                            </div>
-                          )}
-                          {task.last_comment && (
-                            <div className="task-comment-line">Note: {task.last_comment}</div>
-                          )}
-                        </div>
-                      ) : (
-                        <span className="task-audit-empty">—</span>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })
+              filteredTasks.map((task) => (
+                <tr key={task.id}>
+                  <td>
+                    <div className="discipline-name">{task.discipline}</div>
+                    <div className="location-name">
+                      <MapPinIcon size={13} className="inline-meta-icon" />
+                      <span>{task.location}</span>
+                    </div>
+                  </td>
+                  <td>{task.description}</td>
+                  <td>{renderStatusSelect(task)}</td>
+                  <td>
+                    <div className="photo-actions">{renderPhotoButtons(task)}</div>
+                  </td>
+                  <td>{renderLastActivity(task)}</td>
+                </tr>
+              ))
             )}
           </tbody>
         </table>
+      </div>
+
+      {/* Mobile Task Blocks (<= 768px) */}
+      <div className="mobile-task-list">
+        {isLoading ? (
+          <div className="mobile-empty-box">Loading tasks...</div>
+        ) : filteredTasks.length === 0 ? (
+          <div className="mobile-empty-box">No tasks match the current filter.</div>
+        ) : (
+          filteredTasks.map((task) => (
+            <article
+              key={task.id}
+              className={`mobile-task-card ${STATUS_BORDER_CLASS[task.status] || 'mobile-card-pending'}`}
+            >
+              <div className="mobile-task-header">
+                <span className="mobile-task-discipline">{task.discipline}</span>
+                <span className="mobile-task-location">
+                  <MapPinIcon size={12} className="inline-meta-icon" />
+                  <span>{task.location}</span>
+                </span>
+              </div>
+
+              <div className="mobile-task-desc">{task.description}</div>
+
+              {task.last_updated_by && (
+                <div className="mobile-task-audit">{renderLastActivity(task)}</div>
+              )}
+
+              <div className="mobile-task-actions">
+                <div className="mobile-status-wrap">{renderStatusSelect(task)}</div>
+                {renderPhotoButtons(task)}
+              </div>
+            </article>
+          ))
+        )}
       </div>
 
       {activePhotoTask && (

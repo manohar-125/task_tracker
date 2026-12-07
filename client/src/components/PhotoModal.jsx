@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { formatTimestamp } from '../utils/format.js';
+import { ClockIcon, CloseIcon, UserIcon } from './Icons.jsx';
 
 export default function PhotoModal({ task, onDeletePhoto, onClose }) {
   const [confirmingPhotoId, setConfirmingPhotoId] = useState(null);
@@ -8,6 +9,16 @@ export default function PhotoModal({ task, onDeletePhoto, onClose }) {
   const [failedPhotoIds, setFailedPhotoIds] = useState({});
 
   const photos = task?.photos || [];
+
+  useEffect(() => {
+    function handleKeyDown(event) {
+      if (event.key === 'Escape' && !deletingPhotoId) {
+        onClose();
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [deletingPhotoId, onClose]);
 
   async function handleConfirmDelete(photoId) {
     setDeleteError('');
@@ -41,11 +52,13 @@ export default function PhotoModal({ task, onDeletePhoto, onClose }) {
           </h2>
           <button
             type="button"
-            className="btn"
+            className="btn btn-icon"
             disabled={Boolean(deletingPhotoId)}
             onClick={onClose}
+            title="Close"
+            aria-label="Close"
           >
-            Close
+            <CloseIcon size={16} />
           </button>
         </div>
 
@@ -89,9 +102,19 @@ export default function PhotoModal({ task, onDeletePhoto, onClose }) {
                       <p className="photo-comment">Note: {photo.comment}</p>
                     )}
 
-                    <p className="photo-meta-line">Uploaded by: {photo.uploaded_by}</p>
-                    <p className="photo-meta-line tabular-nums">
-                      Uploaded on: {formatTimestamp(photo.uploaded_at)}
+                    <p
+                      className="photo-meta-line photo-meta-icon-row"
+                      title={`Uploaded by ${photo.uploaded_by}`}
+                    >
+                      <UserIcon size={14} className="inline-meta-icon" />
+                      <span>{photo.uploaded_by}</span>
+                    </p>
+                    <p
+                      className="photo-meta-line photo-meta-icon-row tabular-nums"
+                      title={`Uploaded on ${formatTimestamp(photo.uploaded_at)}`}
+                    >
+                      <ClockIcon size={14} className="inline-meta-icon" />
+                      <span>{formatTimestamp(photo.uploaded_at)}</span>
                     </p>
 
                     <div className="photo-card-actions">
