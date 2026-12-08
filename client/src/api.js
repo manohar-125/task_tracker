@@ -281,6 +281,13 @@ export function login(email, password) {
   });
 }
 
+export function register(name, email, password, confirmPassword) {
+  return apiRequest('/api/auth/register', {
+    method: 'POST',
+    body: { name, email, password, confirmPassword },
+  });
+}
+
 export function fetchTasks(token) {
   return apiRequest('/api/tasks', { token });
 }
